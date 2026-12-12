@@ -35,7 +35,9 @@ h_joint = 7; // joint length
 wall = 0.6; // wall thickness
 lg_theta = 45; // landing gear angle
 deck_angle = 12; // tail dragger deck angle
-lh = 290; // horizontal tail moment arm usually 2-3x cbar
+lh = 290; // horizontal tail moment arm usually 2-3x cbar; sets the length of the
+          // square boom (front joint to the boom socket of joint_gear_elevator, in x)
+boom_front_ext = 10; // square boom overhang ahead of the bottom front joint, mm
 lv = lh; // vertical tail moment arm (similar to lh)
 aoi = 5; // angle of incidence with thrust axis
 
@@ -47,10 +49,8 @@ Vv = 0.05; // vertical tail volume coeff. (0.03 - 0.05 trainer), (0.02-0.035 spo
 
 max_elev_deflect = 25; // elevator deflection (deg)
 
-// TODO: auto calculate these using geometry
-down_angle = 18.5;
-down_angle_rear = 12.4;
-theta_rear_fix = 0.18;
+// strut and spar angles (down_angle, rear_strut_*, rear_spar_elev) are
+// calculated from the wing geometry under CALCULATED VALUES
 rudder_ratio = 0.5; // ratio of rudder to vertical tail area, trainer (0.25-0.4), sport (0.3-0.5)
 elevator_ratio = 0.49; // ratio of elevator to horizontal tail area, trainer (0.25-0.4), sport (0.3-0.5)
 
@@ -68,7 +68,9 @@ c_root = 2*S/(b*(1 + lambda)); // chord at root, mm
 c_tip = lambda*c_root; // chord at tip, mm
 cbar = (c_root + c_tip)/2;
 title = str("COGNI_UMX v", VER_MAJOR, ".", VER_MINOR);
-alpha = atan2(c_root - c_tip, b/2);
+alpha = atan2(c_root - c_tip, b/2);   // rear spar sweep seen from above (airframe frame)
+alpha_w = atan2(c_root - c_tip, bp/2); // rear spar sweep in the plane of the wing (dihedral frame)
+c_mid = (c_root + c_tip)/2;  // chord at the mid-span joints (bp/4 from the root)
 Sh = Vh * S * cbar / lh; // horizontal tail area
 Sv = Vv * S * b / lv;  // vertical tail area
 
@@ -79,8 +81,13 @@ Sr = Sv * rudder_ratio; // area of rudder
 Se = Sh * elevator_ratio; // area of elevator
 ce = Se / bh; // chord of elevator
 ch = 2 * Sh * (1 - elevator_ratio) / bh;  // root chord of horizontal tail (triangular)
-cr = Sr / hv; // rectangular elevator
-cv = 2 * Sv * (1 - rudder_ratio)/ hv;
+cr = Sr / hv; // chord of a rectangular rudder of the same area
+cv = 2 * Sv * (1 - rudder_ratio)/ hv;  // root chord of vertical tail (triangular)
+// The rudder's lower rear corner is cut at max_elev_deflect so it clears the
+// raised elevator; the cut needs cr <= hv / (2*tan(max_elev_deflect)).
+assert(2*cr*tan(max_elev_deflect) <= hv,
+       str("rudder too large for its height: rudder_ratio/ARv must be <= ",
+           1/(2*tan(max_elev_deflect)), " (now ", rudder_ratio/ARv, ")"));
 //cr_tip = cr; // * hv / (hv - cr_tip*tan(max_elev_deflect)/2); 
 // accounting for the triangluar shape at the bottom of the rudder
 // Sr = cr_tip*hv - cr_tip^2*tan(max_elev_deflect)/2 and cr_tip is the smaller root
@@ -88,13 +95,49 @@ cr_tip = (hv - sqrt(hv^2 - 2*hv*cr*tan(max_elev_deflect))) / tan(max_elev_deflec
 
 assert(abs(ch*bh/2 + ce*bh - Sh) < 1e-6*Sh, "horizontal tail area wrong");
 
+// square boom: from boom_front_ext ahead of the bottom front joint, along the
+// thrust line (tilted aoi), to the bottom of the boom socket at x = -lh
+boom_len = boom_front_ext + lh/cos(aoi);
+
 back_top_main_wing = sqrt((bp/2)^2 + (c_root - c_tip)^2);
 front_top_main_wing = bp/2;
 back_middle_main_wing = fuse_z - c_root*tan(aoi);
 front_middle_main_wing = fuse_z;
-front_main_wing_support = 157;
-back_main_wing_support = 157;
-	
+// Front diagonal struts: from the bottom front joint at [0, 0, -fuse_z] to the
+// front mid-span wing joints, which sit at rotate([-+theta, 0, 0]) [0, -+bp/4, 0]
+// = [0, -+bp/4*cos(theta), bp/4*sin(theta)].
+front_strut_dy = bp/4*cos(theta);           // spanwise run, mm
+front_strut_dz = fuse_z + bp/4*sin(theta);  // vertical rise, mm
+front_strut_elev = atan2(front_strut_dz, front_strut_dy);  // strut elevation above horizontal, deg
+// socket angle in the mid-span joint, measured below the dihedral line
+down_angle = front_strut_elev - theta;
+front_main_wing_support = norm([front_strut_dy, front_strut_dz]);  // joint centre to joint centre
+
+// Each half-wing lies flat in its own dihedral frame, rotate([-+theta, 0, 0]):
+// LE spar along y, rear spar from [-c_root, 0, 0] to [-c_tip, -+bp/2, 0], and
+// the mid-span joints at [0, -+bp/4, 0] (front) and [-c_mid, -+bp/4, 0] (rear).
+
+// Rear spars, root rear joint -> tip rear joint (left side, airframe frame)
+rear_spar_v = [c_root - c_tip, bp/2*cos(theta), bp/2*sin(theta)];
+rear_spar_elev = atan2(rear_spar_v[2], norm([rear_spar_v[0], rear_spar_v[1]]));
+
+// Rear diagonal struts: from the bottom rear joint at
+// [-c_root, 0, -fuse_z + c_root*tan(aoi)] to the rear mid-span joints
+// (left side, airframe frame)
+rear_strut_v = [c_root - c_mid, bp/4*cos(theta), back_middle_main_wing + bp/4*sin(theta)];
+rear_strut_azim = atan2(rear_strut_v[1], rear_strut_v[0]);  // = 90 - alpha
+rear_strut_elev = atan2(rear_strut_v[2], norm([rear_strut_v[0], rear_strut_v[1]]));
+back_main_wing_support = norm(rear_strut_v);  // joint centre to joint centre
+
+// Direction of a strut, seen from the right mid-span joint in its dihedral
+// frame, pointing from the joint down to the strut's lower end. v is the left
+// strut from its lower end up to the joint, in the airframe frame.
+function strut_in_wing_frame(v) =
+    [-v[0], v[1]*cos(theta) + v[2]*sin(theta), v[1]*sin(theta) - v[2]*cos(theta)];
+rear_strut_w = strut_in_wing_frame(rear_strut_v);
+rear_strut_joint_azim = atan2(rear_strut_w[1], rear_strut_w[0]);
+rear_strut_joint_elev = atan2(rear_strut_w[2], norm([rear_strut_w[0], rear_strut_w[1]]));
+
 if (do_echo) {
     echo(title);
     echo("wing area", S*1e-4, "dm^2");
@@ -106,12 +149,19 @@ if (do_echo) {
     echo("chord h orz tail", ch, "mm");
     echo("check horz tail area", (ch*bh/2 + ce*bh)*1e-4, "dm^2");
     echo("chord vert tail", cv, "mm");
+    echo("elevator", bh, "x", ce, "mm, area", ce*bh*1e-4, "dm^2");
+    echo("rudder height", hv, "mm, chord", cr_tip, "mm, area",
+         (cr_tip*hv - cr_tip^2*tan(max_elev_deflect)/2)*1e-4, "dm^2");
+    echo("square boom", boom_len, "mm");
 	echo("front top main wing", front_top_main_wing, "mm");
 	echo("back top main wing", back_top_main_wing, "mm");
 	echo("front middle main wing", front_middle_main_wing, "mm");
 	echo("back middle main wing", back_middle_main_wing, "mm");
 	echo("front main wing support", front_main_wing_support, "mm");
 	echo("back main wing support", back_main_wing_support, "mm");
+	echo("front strut elevation", front_strut_elev, "deg, down angle", down_angle, "deg");
+	echo("rear strut elevation", rear_strut_elev, "deg, in mid-span joint", rear_strut_joint_elev, "deg");
+	echo("rear spar elevation", rear_spar_elev, "deg, mid-span chord", c_mid, "mm");
 }
 
 //--------------------------------
@@ -397,7 +447,7 @@ module joint_wing_top_rear() {
     multi_joint(
         h=[h_joint, h_joint, h_joint, h_joint],
 		azim=[90 - alpha, -90 + alpha, 0, 0],
-		elev=[theta, theta, -90, 0],
+		elev=[rear_spar_elev, rear_spar_elev, -90, 0],
 		d=[di_08mm, di_08mm, di_08mm, di_08mm],
 		through=[false, false, false, false],
 		wall=[wall, wall, wall*1.2, wall],
@@ -415,7 +465,7 @@ module joint_wing_bottom_front() {
     multi_joint(
         h=[h_joint, h_joint, h_joint, h_joint, h_joint, h_joint],
         azim=[90, -90, 0, 0, 90, -90],
-        elev=[25, 25, 90, aoi, -lg_theta, -lg_theta],
+        elev=[front_strut_elev, front_strut_elev, 90, aoi, -lg_theta, -lg_theta],
         d=[di_08mm, di_08mm, di_08mm, [1.5, 1.5], di_08mm, di_08mm],
         through=[false, false, false, true, false, false],
         wall=[wall, wall, wall, wall, wall, wall],
@@ -435,8 +485,8 @@ module joint_wing_bottom_front() {
 module joint_wing_bottom_rear() {
     multi_joint(
         h=[h_joint, h_joint, h_joint, h_joint],
-        azim=[90 - alpha, -90 + alpha, 0, 0],
-        elev=[19, 19, 90, -aoi],
+        azim=[rear_strut_azim, -rear_strut_azim, 0, 0],
+        elev=[rear_strut_elev, rear_strut_elev, 90, -aoi],
         d=[di_08mm, di_08mm, di_08mm, [1.5, 1.5]],
         through=[false, false, false, true],
         wall=[wall, wall, 1.2*wall, wall],
@@ -471,12 +521,13 @@ module joint_wing_top_front_right() {
 }
 
 module joint_wing_top_rear_right() {
+	// sockets: 0 = rear strut, 1 = rear spar (passes through), 2 = chord rod forward
 	multi_joint(
 		h=[h_joint, h_joint, h_joint],
-		azim=[90+alpha, 90+alpha, 0],
-		elev=[-18, 0, 0],
+		azim=[rear_strut_joint_azim, 90 + alpha_w, 0],
+		elev=[rear_strut_joint_elev, 0, 0],
 		d=[di_08mm, di_08mm, di_08mm],
-		through=[true, false, false],
+		through=[false, true, false],
 		wall=[wall, wall, wall],
 		rounded=[true, true, true],
 		webbing = [
@@ -513,7 +564,7 @@ module joint_wing_top_front_right_tip() {
 module joint_wing_top_rear_right_tip() {
 	multi_joint(
 		h=[h_joint, h_joint],
-		azim=[0, 90 + alpha],
+		azim=[0, 90 + alpha_w],
 		elev=[0, 0],
 		d=[di_08mm, di_08mm],
 		through=[false, false],
@@ -537,6 +588,9 @@ module joint_wing_top_rear_left_tip() {
 gear_x1 = -wall - 1.5/2;
 gear_x2 = gear_x1 - di_08mm/2;
 gear_x3 = gear_x2 - 1.5*di_08mm - wall/2;
+// In Tail() the rudder post is at x = 0 and joint_gear_elevator sits at
+// x = -gear_x3, so its elevator hinge tube is at:
+tail_hinge_x = gear_x2 - gear_x3;
 
 module joint_gear_elevator() {
     delta = (1.5 - di_08mm)/2;
@@ -810,17 +864,19 @@ module Tail() {
 
 
     // elevator
-    translate([-gear_x2, bh / 2, 0]) rotate([180, 0, 0]) joint_right_ang();
-    translate([-gear_x2, -bh / 2, 0]) joint_right_ang();
-    translate([-gear_x2 - ch, bh / 2, 0]) rotate([180, 180, 0]) joint_right_ang();
-    translate([-gear_x2 - ch, -bh / 2, 0]) rotate([0, 0, 270]) joint_right_ang();
+    // elevator: rectangular frame, span bh and chord ce, hinged on the
+    // hinge tube of joint_gear_elevator (x = tail_hinge_x)
+    translate([tail_hinge_x, bh / 2, 0]) rotate([180, 0, 0]) joint_right_ang();
+    translate([tail_hinge_x, -bh / 2, 0]) joint_right_ang();
+    translate([tail_hinge_x - ce, bh / 2, 0]) rotate([180, 180, 0]) joint_right_ang();
+    translate([tail_hinge_x - ce, -bh / 2, 0]) rotate([0, 0, 270]) joint_right_ang();
 
-    translate([-gear_x2,-bh / 2,0]) rotate([0,0,90]) cf_rod(cf_rods[17]);
-    translate([-gear_x2 - ch,-bh / 2,0]) rotate([0,0,90]) cf_rod(cf_rods[18]);
-    translate([-gear_x2 - ch,-bh / 2,0]) cf_rod(cf_rods[19]);
-    translate([-gear_x2 - ch, bh / 2,0]) cf_rod(cf_rods[20]);
+    translate([tail_hinge_x,-bh / 2,0]) rotate([0,0,90]) cf_rod(cf_rods[17]);
+    translate([tail_hinge_x - ce,-bh / 2,0]) rotate([0,0,90]) cf_rod(cf_rods[18]);
+    translate([tail_hinge_x - ce,-bh / 2,0]) cf_rod(cf_rods[19]);
+    translate([tail_hinge_x - ce, bh / 2,0]) cf_rod(cf_rods[20]);
 
-    translate([-gear_x2, 4, 0]) rotate([270,180,0]) servo_arm();
+    translate([tail_hinge_x, 4, 0]) rotate([270,180,0]) servo_arm();
 }
 
 
@@ -838,8 +894,8 @@ cf_rods = [
     [front_middle_main_wing, 0.8], // 6
     [front_main_wing_support, 0.8], // 7
     [front_main_wing_support, 0.8], // 8
-    [c_root*(1 - lambda*0.5), 0.8], //9
-    [c_root*(1 - lambda*0.5), 0.8], //10
+    [c_mid, 0.8], //9
+    [c_mid, 0.8], //10
     [c_tip, 0.8], //11
     [c_tip, 0.8], //12
 
@@ -850,8 +906,12 @@ cf_rods = [
     [cr_tip / cos(max_elev_deflect) , 0.8], //16
     [bh, 0.8], //17
     [bh, 0.8], //18
-    [ch, 0.8], //19
-    [ch, 0.8], //20
+    [ce, 0.8], //19  elevator chord
+    [ce, 0.8], //20
+
+    // rear wing support struts
+    [back_main_wing_support, 0.8], //21
+    [back_main_wing_support, 0.8], //22
 ];
 
 
@@ -863,13 +923,13 @@ steel_rods = [
 
 cf_square_rods = [
     // length, [width, height]
-    [300, [1.5, 1.5]],
+    [boom_len, [1.5, 1.5]],  // main boom, follows lh
 ];
 
 
 module rods() {
-    translate([-c_root, 0, 0]) rotate([0, -theta + theta_rear_fix, 90-alpha]) cf_rod(cf_rods[1]);//Left back wing
-    translate([-c_root, 0, 0]) rotate([0, -theta + theta_rear_fix, -90+alpha]) cf_rod(cf_rods[2]);//Right back wing
+    translate([-c_root, 0, 0]) rotate([0, -rear_spar_elev, 90-alpha]) cf_rod(cf_rods[1]);//Left back wing
+    translate([-c_root, 0, 0]) rotate([0, -rear_spar_elev, -90+alpha]) cf_rod(cf_rods[2]);//Right back wing
     translate([0, 0, 0]) rotate([0, -theta, 90]) cf_rod(cf_rods[3]);//Left Front wing
     translate([0, 0, 0]) rotate([0, -theta, -90]) cf_rod(cf_rods[4]);//Right front wing
     translate([-c_root, 0, -fuse_z + c_root*tan(aoi)]) rotate([0, -90, 0]) cf_rod(cf_rods[5]);//Back middle wing
@@ -878,18 +938,23 @@ module rods() {
     translate([0,  0, -fuse_z]) rotate([0, lg_theta, 90])  steel_rod(steel_rods[0]);
     translate([0,  0, -fuse_z]) rotate([0, lg_theta, -90])  steel_rod(steel_rods[1]);
 
-    rotate([0, aoi, 0]) translate([10, 0, -fuse_z]) cf_square_rod(cf_square_rods[0]);
+    // main boom: through the bottom front joint at [0, 0, -fuse_z], tilted aoi,
+    // ending at the bottom of the boom socket of joint_gear_elevator
+    translate([0, 0, -fuse_z]) rotate([0, aoi, 0]) translate([boom_front_ext, 0, 0])
+        cf_square_rod(cf_square_rods[0]);
 
     translate([0, 50, -fuse_z-50]) rotate([0, 0, 180]) wheel(d=40);
     translate([0, -50, -fuse_z-50]) wheel(d=40);
   
     translate([-lh, 0, -fuse_z]) wheel(d=30);
 
-    translate([0, 0, -fuse_z]) rotate([0, -theta -down_angle, 90]) cf_rod(cf_rods[7]);//Left Front Support Wing
-    translate([0, 0, -fuse_z]) rotate([0, -theta -down_angle, -90]) cf_rod(cf_rods[8]);//Right Front Support Wing
+    // front struts: bottom front joint -> front mid-span wing joints
+    translate([0, 0, -fuse_z]) rotate([0, -front_strut_elev, 90]) cf_rod(cf_rods[7]);//Left Front Support Wing
+    translate([0, 0, -fuse_z]) rotate([0, -front_strut_elev, -90]) cf_rod(cf_rods[8]);//Right Front Support Wing
 
-    translate([-c_root, 0, -fuse_z + c_root*tan(aoi)]) rotate([0, -theta -down_angle_rear, 90-alpha]) cf_rod(cf_rods[7]);//Left Back Support Wing
-    translate([-c_root, 0, -fuse_z + c_root*tan(aoi)]) rotate([0, -theta -down_angle_rear, -90+alpha]) cf_rod(cf_rods[8]);//Right Back Support Wing
+    // rear struts: bottom rear joint -> rear mid-span wing joints
+    translate([-c_root, 0, -fuse_z + c_root*tan(aoi)]) rotate([0, -rear_strut_elev, rear_strut_azim]) cf_rod(cf_rods[21]);//Left Back Support Wing
+    translate([-c_root, 0, -fuse_z + c_root*tan(aoi)]) rotate([0, -rear_strut_elev, -rear_strut_azim]) cf_rod(cf_rods[22]);//Right Back Support Wing
  
     rotate([theta, 0, 180]) translate([0, bp/4, 0]) cf_rod(cf_rods[9]);
     rotate([-theta, 0, 180]) translate([0, -bp/4, 0]) cf_rod(cf_rods[10]);
@@ -906,10 +971,10 @@ module joints() {
     translate([-c_root, 0, -fuse_z + c_root*tan(aoi)]) joint_wing_bottom_rear();
     
     rotate([-theta, 0, 0]) translate([0, -bp/4, 0]) joint_wing_top_front_right();
-    rotate([-theta, 0, 0]) translate([-c_root*(1 - lambda*0.5), -bp/4, 0]) joint_wing_top_rear_right();
+    rotate([-theta, 0, 0]) translate([-c_mid, -bp/4, 0]) joint_wing_top_rear_right();
 
     rotate([theta, 0, 0]) translate([0, bp/4, 0]) joint_wing_top_front_left();
-    rotate([theta, 0, 0]) translate([-c_root*(1 - lambda*0.5), bp/4, 0]) joint_wing_top_rear_left();
+    rotate([theta, 0, 0]) translate([-c_mid, bp/4, 0]) joint_wing_top_rear_left();
 
     rotate([-theta, 0, 0]) translate([0, -bp/2, 0]) joint_wing_top_front_right_tip();
     rotate([-theta, 0, 0]) translate([-c_tip, -bp/2, 0]) joint_wing_top_rear_right_tip();
@@ -919,7 +984,8 @@ module joints() {
  
     translate([-c_root, 0, -fuse_z + 2*c_root*tan(aoi)]) rotate([0, 0, 0]) eyelet();
     
-    translate([-lh + gear_x3, 0, -fuse_z + lh*tan(aoi)]) rotate([0, aoi, 0]) Tail();
+    // tail: boom socket of joint_gear_elevator on the boom line at x = -lh
+    translate([-lh, 0, -fuse_z + lh*tan(aoi)]) rotate([0, aoi, 0]) translate([gear_x3, 0, 0]) Tail();
 }
 
 module connector() {
@@ -1015,53 +1081,54 @@ module assembly() {
 }
 
 
+// Rods sorted by length, shortest first (stable quicksort on r[0]).
+function rods_by_length(v) =
+    len(v) <= 1 ? v :
+    let (p = v[floor(len(v)/2)][0])
+    concat(rods_by_length([for (r = v) if (r[0] < p) r]),
+           [for (r = v) if (r[0] == p) r],
+           rods_by_length([for (r = v) if (r[0] > p) r]));
+
 module rod_template() {
-    // this module creates a printable rod template and also echos rod lengths
-    n_cf = len(cf_rods);
-    n_cf_sq = len(cf_square_rods);
-    n_steel = len(steel_rods);
-    n = n_cf + n_cf_sq + n_steel;
+    // This module creates a printable rod template and also echos rod lengths.
+    // Each rod gets a slot of its own length that ends against the plate (the
+    // stop to measure from) and a label; rows run shortest to longest, and each
+    // row of the plate is only as long as its rod (or its label), so the plate
+    // steps out to the longest rod, whatever the sizes.
     thick = 3;
     space = 10;
-    
+    stop = 5;  // plate material past the end of each slot
+
+    // [length, slot width, slot depth, label]
+    all_rods = concat(
+        [for (i = [0:len(steel_rods)-1]) let (r = steel_rods[i])
+            [r[0], r[1], r[1], str("steel", i, " l:", round(r[0]), " r:", r[1])]],
+        [for (j = [0:len(cf_rods)-1]) let (r = cf_rods[j])
+            [r[0], r[1], r[1], str("cf", j, " l:", round(r[0]), " r:", r[1])]],
+        [for (i = [0:len(cf_square_rods)-1]) let (r = cf_square_rods[i])
+            [r[0], r[1][0], r[1][1], str("cf_sq", i, " l:", round(r[0]), " d:", r[1])]]);
+    rows = rods_by_length(all_rods);
+    n = len(rows);
+    row_w = [for (r = rows) max(r[0] + stop, 10 + 3.6*len(r[3]))];
+    if (do_echo) echo("rod template", max(row_w) + 20, "x", (n+1)*space, "mm");
+
     difference() {
-        union(){
-        linear_extrude(thick) square([305, (n+1)*space]);
-        translate([-20, 0, 0]) linear_extrude(thick - 1) square([20, (n+1)*space]); //lip for sawing
+        union() {
+            // row i carries its label (band i) and its slot (bottom of band i+1)
+            for (i = [0:n-1]) translate([0, space*i, 0])
+                linear_extrude(thick) square([row_w[i], 2*space]);
+            translate([-20, 0, 0]) linear_extrude(thick - 1) square([20, (n+1)*space]); //lip for sawing
         }
-        translate([180, -eps, -thick]) linear_extrude(3*thick) square([150, 110]);
-        translate([150, -80, -thick]) linear_extrude(3*thick) rotate([0, 0, 45]) square([155, 113]);
         translate([5, n*space + 3, thick + eps - 1])
                 linear_extrude(1) text(title, size=5);
-        for (i = [0:n_steel-1]) {
-            rod = steel_rods[i];
-            translate([-eps, space*(i) + 10, thick + eps -rod[1]])
-                linear_extrude(rod[1]) square([rod[0], rod[1]]);
-            label = str("steel", i, " l:", round(rod[0]), " r:", rod[1]);
-            echo(label);
-            translate([5, space*(i) + 3, thick + eps - 1])
-                linear_extrude(1) text(label, size=5);
+        for (i = [0:n-1]) {
+            rod = rows[i];
+            translate([-eps, space*i + 10, thick + eps - rod[2]])
+                linear_extrude(rod[2]) square([rod[0], rod[1]]);
+            echo(rod[3]);
+            translate([5, space*i + 3, thick + eps - 1])
+                linear_extrude(1) text(rod[3], size=5);
         }
-        cf_rods_odered = [5, 15, 6, 16, 20, 19, 14, 11, 12, 13, 9, 10, 7, 8, 0, 17, 18, 3, 4, 1, 2, 19, 20];
-        for (i = [0:n_cf-1]) {
-            j = cf_rods_odered[i];
-            rod = cf_rods[j];
-            translate([-eps, space*(i + n_steel) + 10, thick + eps -rod[1]])
-                linear_extrude(rod[1]) square([rod[0], rod[1]]);
-            label = str("cf", j, " l:", round(rod[0]), " r:", rod[1]);
-            echo(label);
-            translate([5, space*(i + n_steel) + 3, thick + eps - 1]) linear_extrude(1) text(label, size=5);
-        }
-        for (i = [0:n_cf_sq-1]) {
-            rod = cf_square_rods[i];
-            translate([-eps, space*(i + n_steel + n_cf) + 10, thick + eps -rod[1][1]])
-                linear_extrude(rod[1][1]) square([rod[0], rod[1][0]]);
-            label = str("cf_sq", i, " l:", round(rod[0]), " d:", rod[1]);
-            echo(label);
-            translate([5, space*(i + n_steel + n_cf) + 3, thick + eps - 1])
-                linear_extrude(1) text(label, size=5);
-        }
-
     }
 }
 
